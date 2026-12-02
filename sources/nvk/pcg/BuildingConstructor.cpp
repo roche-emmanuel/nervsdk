@@ -214,6 +214,85 @@ void BuildingConstructor::emit_facade_door() {
     emit_facade_filler(doorWidthM, std::max(0.0, headM), doorHeightM);
 }
 
+void BuildingConstructor::emit_facade_opening(const FacadeOpening& o) {
+    const F64 w = o.widthM, h = std::min(o.heightM, curFloorHeightM - o.zM);
+    if (w <= 1e-4 || h <= 1e-4) {
+        emit_facade_filler(w);
+        return;
+    }
+    const F64 u0 = cursorU;
+    const F64 z0 = cursorZ;
+    // wall under the opening (a window-like sill, a store window or a door on the floor: nothing)
+    if (o.zM > 1e-4) {
+        emit_facade_filler(w, o.zM, 0.0);
+        cursorU = u0;
+    }
+    const F64 zBottomCm = z0 + m_to_cm(o.zM);
+    const F64 wCm = m_to_cm(w), hCm = m_to_cm(h);
+    const F64 dCm = m_to_cm(std::max(0.0, o.insetM));
+
+    const Vec3d eu{facadeDir, 0.0};
+    const Vec3d en{facadeNormal, 0.0};
+    const Vec3d ez{Vec2d(0.0, 0.0), 1.0};
+    const Vec3d outerBL{cursor_xy(), zBottomCm};
+    const Vec3d innerBL = outerBL - en * dCm;
+
+    // Back plate with the wall texture (tiling continues with the facade), then the 4 reveals.
+    const Vec2d uv0(u0, cm_to_m(zBottomCm - facadeBaseZ));
+    push_vquad(innerBL, facadeDir * wCm, hCm, facadeNormal, uv0, *wallDesc);
+    if (dCm > 1e-3) {
+        push_quad(outerBL, en * (-dCm), ez * hCm, eu, {0, 0}, o.insetM, h, *wallDesc);
+        push_quad(outerBL + eu * wCm, ez * hCm, en * (-dCm), eu * (-1.0), {0, 0}, h, o.insetM, *wallDesc);
+        push_quad(outerBL, eu * wCm, en * (-dCm), ez, {0, 0}, w, o.insetM, *wallDesc);
+        push_quad(outerBL + ez * hCm, en * (-dCm), eu * wCm, ez * (-1.0), {0, 0}, o.insetM, w, *wallDesc);
+    }
+    // wall above the opening, up to the ceiling of the floor
+    const F64 headM = curFloorHeightM - o.zM - h;
+    cursorU = u0;
+    cursorZ = z0;
+    if (headM > 1e-4) {
+        emit_facade_filler(w, headM, o.zM + h);
+    }
+    cursorU = u0 + w;
+    cursorZ = z0;
+}
+
+void BuildingConstructor::emit_window_run(F64 lengthM) {
+    if (lengthM <= 1e-4) {
+        return;
+    }
+    const F64 winBand = winWidthM + minPierM;
+    const I32 maxWin = windowFits_ ? std::max(0, I32(std::floor((lengthM - minPierM) / winBand))) : 0;
+    const auto& rng = RandGen::instance();
+    const I32 n = maxWin > 0 ? rng.uniform_int(std::max(1, I32(maxWin * 0.7)), maxWin) : 0;
+    if (n <= 0) {
+        emit_facade_filler(lengthM);
+        return;
+    }
+    const F64 pier = (lengthM - n * winWidthM) / F64(n + 1);
+    emit_facade_filler(pier);
+    for (I32 k = 0; k < n; ++k) {
+        emit_facade_window();
+        emit_facade_filler(pier);
+    }
+}
+
+void BuildingConstructor::build_floor_openings(F64 floorBaseZcm) {
+    move_to(0.0, floorBaseZcm);
+    for (const auto& o : openings) {
+        const F64 gap = o.uM - cursorU;
+        if (gap > 1e-4) {
+            emit_window_run(gap);
+        }
+        // an opening that overlaps the previous one or leaves the edge is dropped (the plan avoids it)
+        if (o.uM < cursorU - 1e-3 || o.uM + o.widthM > facadeRunM + 1e-3) {
+            continue;
+        }
+        emit_facade_opening(o);
+    }
+    emit_window_run(facadeRunM - cursorU);
+}
+
 void BuildingConstructor::build_floor(F64 floorBaseZcm, I32 nDoorsF,
                                       I32 nWindowsF, I32 doorSlotF) {
     const I32 nelems = nDoorsF + nWindowsF;
@@ -280,16 +359,16 @@ auto BuildingConstructor::create_facade(const Vec2d& a, const Vec2d& b)
     doorHeightM = doorDesc->dimsM.y();
     winWidthM = windowDesc->dimsM.x();
     winHeightM = windowDesc->dimsM.y();
-    sillM = 1.0;              // window sill height above the floor line
-    const F64 minPierM = 0.5; // minimum wall gap between/around openings
+    sillM = 1.0; // window sill height above the floor line
 
     const bool doorFits =
         (doorWidthM < edgeLenM) && (doorHeightM <= floorHeightM);
     const bool windowFits =
         (winWidthM < edgeLenM) && (sillM + winHeightM <= floorHeightM);
+    windowFits_ = (sillM + winHeightM <= floorHeightM);
 
-    // One door per building, on the ground floor of the first edge that fits.
-    const I32 nDoors = (doorFits && numPlacedDoors == 0) ? 1 : 0;
+    // One flat door per building, on the ground floor of the first edge that fits (unless the caller plans the doors).
+    const I32 nDoors = (doorFits && numPlacedDoors == 0 && !noFlatDoor && openings.empty()) ? 1 : 0;
 
     // How many windows fit on a run of length edgeLenM after reserving
     // reservedM, keeping nelems+1 piers each >= minPierM.
@@ -324,7 +403,9 @@ auto BuildingConstructor::create_facade(const Vec2d& a, const Vec2d& b)
     F64 floorBaseZ = buriedHeight;
     for (U32 fi = 0; fi < nfloors; ++fi) {
         curFloorHeightM = floorHeightM;
-        if (fi == 0)
+        if (fi == 0 && !openings.empty())
+            build_floor_openings(floorBaseZ);
+        else if (fi == 0)
             build_floor(floorBaseZ, nDoors, nWinGround, doorSlot);
         else
             build_floor(floorBaseZ, 0, nWinUpper, -1);
@@ -333,6 +414,7 @@ auto BuildingConstructor::create_facade(const Vec2d& a, const Vec2d& b)
 
     if (nDoors > 0)
         ++numPlacedDoors;
+    openings.clear();
 
     return true;
 };

@@ -5,6 +5,17 @@
 
 namespace nv {
 
+// An opening cut in the ground floor of a facade, to be filled by a 3D model (door, shop window, garage door...).
+// The hole has the exact size of the element; it is recessed by insetM (back plate and 4 reveals with the wall texture),
+// like the windows, so the model sits in the thickness of the wall.
+struct FacadeOpening {
+    F64 uM{0.0};     // start of the opening along the edge, from its first vertex (m)
+    F64 widthM{1.0}; // along the wall
+    F64 heightM{2.1};
+    F64 zM{0.0};     // above the floor line (m)
+    F64 insetM{0.12};
+};
+
 struct BuildingConstructor {
     U64 id;
     String subtype;
@@ -16,6 +27,13 @@ struct BuildingConstructor {
     F64 buriedHeight{0.0};
     F64 levelHeight{350.0};
     U32 numPlacedDoors{0};
+    // Openings of the ground floor of the NEXT create_facade() call (sorted by uM, not overlapping, set by the caller
+    // from its facade plan and cleared by the facade). With openings the flat door texture is not used and the windows
+    // of the ground floor fill the gaps between the openings; set `noFlatDoor` to also drop the flat door on the edges
+    // of a building that has a plan (the plan decides where the doors are).
+    Vector<FacadeOpening> openings;
+    bool noFlatDoor{false};
+    F64 minPierM{0.5}; // minimum wall gap between/around openings and windows
     TileGeom* geom;
     Vec2d origin;
 
@@ -45,6 +63,7 @@ struct BuildingConstructor {
     F64 windowInsetM{0.15}; // recess depth for windows; 0 => flat (m)
 
     const CellTextureAtlasLayout* atlasLayout{nullptr};
+    bool windowFits_{false}; // a window fits in the floor height (set per facade)
 
     BuildingConstructor(U64 bid, String stype,
                         const CellTextureAtlasLayout& atlas, TileGeom* out);
@@ -94,6 +113,12 @@ struct BuildingConstructor {
 
     void emit_facade_window();
     void emit_facade_door();
+    // A planned opening: [wall under] [recessed hole + reveals] [wall above], advances by its width.
+    void emit_facade_opening(const FacadeOpening& o);
+    // Windows between two openings: n windows evenly spread in lengthM (random share of the maximum), piers around.
+    void emit_window_run(F64 lengthM);
+    // Ground floor with the planned openings.
+    void build_floor_openings(F64 floorBaseZcm);
 
     // Lay out one floor: leading pier, [element, trailing pier]* .
     void build_floor(F64 floorBaseZcm, I32 nDoorsF, I32 nWindowsF,
