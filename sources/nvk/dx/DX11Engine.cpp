@@ -1236,6 +1236,235 @@ auto DX11Engine::createTexture2DFromSharedHandle(HANDLE handle, bool isNTHandle)
     return d3d11Texture;
 }
 
+// ----------------------------------------------------------------------------
+// Helpers added for the vector graphics renderer
+// ----------------------------------------------------------------------------
+
+auto DX11Engine::createDevice(D3D_DRIVER_TYPE driverType, UINT flags)
+    -> ComPtr<ID3D11Device> {
+    const D3D_FEATURE_LEVEL featureLevels[] = {
+        D3D_FEATURE_LEVEL_11_1,
+        D3D_FEATURE_LEVEL_11_0,
+    };
+    ComPtr<ID3D11Device> device;
+    D3D_FEATURE_LEVEL obtained{};
+    HRESULT hr = D3D11CreateDevice(nullptr, driverType, nullptr, flags,
+                                   featureLevels, _countof(featureLevels),
+                                   D3D11_SDK_VERSION, &device, &obtained,
+                                   nullptr);
+    if (FAILED(hr)) {
+        // D3D 11.0 runtimes do not accept the 11_1 feature level:
+        hr = D3D11CreateDevice(nullptr, driverType, nullptr, flags,
+                               &featureLevels[1], 1, D3D11_SDK_VERSION,
+                               &device, &obtained, nullptr);
+    }
+    CHECK_RESULT(hr, "Cannot create D3D11 device.");
+    return device;
+}
+
+auto DX11Engine::createDynamicBuffer(U32 size, U32 bindFlags)
+    -> ComPtr<ID3D11Buffer> {
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = size;
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = bindFlags;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    ComPtr<ID3D11Buffer> buf;
+    CHECK_RESULT(_device->CreateBuffer(&bd, nullptr, &buf),
+                 "Cannot create dynamic buffer");
+    return buf;
+}
+
+void DX11Engine::updateDynamicBuffer(ID3D11Buffer* buffer, const void* data,
+                                     U32 size) {
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    CHECK_RESULT(_context->Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped),
+                 "Cannot map dynamic buffer");
+    memcpy(mapped.pData, data, size);
+    _context->Unmap(buffer, 0);
+}
+
+void DX11Engine::updateConstantBuffer(ID3D11Buffer* buffer, const void* data) {
+    _context->UpdateSubresource(buffer, 0, nullptr, data, 0, 0);
+}
+
+auto DX11Engine::createTexture2DWithData(U32 width, U32 height,
+                                         DXGI_FORMAT format, const void* data,
+                                         U32 rowPitch, U32 bindFlags)
+    -> ComPtr<ID3D11Texture2D> {
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = format;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = bindFlags;
+
+    D3D11_SUBRESOURCE_DATA init{};
+    init.pSysMem = data;
+    init.SysMemPitch = rowPitch;
+
+    ComPtr<ID3D11Texture2D> tex;
+    CHECK_RESULT(
+        _device->CreateTexture2D(&desc, data != nullptr ? &init : nullptr, &tex),
+        "Cannot create texture 2D ({}x{})", width, height);
+    return tex;
+}
+
+void DX11Engine::updateTexture2D(ID3D11Texture2D* tex, const void* data,
+                                 U32 rowPitch, U32 x, U32 y, U32 width,
+                                 U32 height) {
+    D3D11_BOX box{};
+    box.left = x;
+    box.top = y;
+    box.right = x + width;
+    box.bottom = y + height;
+    box.front = 0;
+    box.back = 1;
+    _context->UpdateSubresource(tex, 0, &box, data, rowPitch, 0);
+}
+
+auto DX11Engine::createBlendState(D3D11_BLEND src, D3D11_BLEND dst,
+                                  D3D11_BLEND srcAlpha, D3D11_BLEND dstAlpha,
+                                  bool enabled) -> ComPtr<ID3D11BlendState> {
+    D3D11_BLEND_DESC desc{};
+    desc.AlphaToCoverageEnable = FALSE;
+    desc.IndependentBlendEnable = FALSE;
+    auto& rt = desc.RenderTarget[0];
+    rt.BlendEnable = enabled ? TRUE : FALSE;
+    rt.SrcBlend = src;
+    rt.DestBlend = dst;
+    rt.BlendOp = D3D11_BLEND_OP_ADD;
+    rt.SrcBlendAlpha = srcAlpha;
+    rt.DestBlendAlpha = dstAlpha;
+    rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+
+    ComPtr<ID3D11BlendState> state;
+    CHECK_RESULT(_device->CreateBlendState(&desc, &state),
+                 "Cannot create blend state");
+    return state;
+}
+
+auto DX11Engine::createSamplerState(D3D11_FILTER filter,
+                                    D3D11_TEXTURE_ADDRESS_MODE address)
+    -> ComPtr<ID3D11SamplerState> {
+    D3D11_SAMPLER_DESC desc{};
+    desc.Filter = filter;
+    desc.AddressU = address;
+    desc.AddressV = address;
+    desc.AddressW = address;
+    desc.MipLODBias = 0.0F;
+    desc.MaxAnisotropy = 1;
+    desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    desc.BorderColor[0] = 0.0F;
+    desc.BorderColor[1] = 0.0F;
+    desc.BorderColor[2] = 0.0F;
+    desc.BorderColor[3] = 0.0F;
+    desc.MinLOD = 0.0F;
+    desc.MaxLOD = D3D11_FLOAT32_MAX;
+
+    ComPtr<ID3D11SamplerState> state;
+    CHECK_RESULT(_device->CreateSamplerState(&desc, &state),
+                 "Cannot create sampler state");
+    return state;
+}
+
+static auto dxgi_bytes_per_pixel(DXGI_FORMAT fmt) -> U32 {
+    switch (fmt) {
+    case DXGI_FORMAT_R8_UNORM:
+    case DXGI_FORMAT_A8_UNORM:
+        return 1;
+    case DXGI_FORMAT_R16_FLOAT:
+    case DXGI_FORMAT_R16_UNORM:
+    case DXGI_FORMAT_R8G8_UNORM:
+        return 2;
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_R10G10B10A2_UNORM:
+    case DXGI_FORMAT_R32_FLOAT:
+    case DXGI_FORMAT_R16G16_FLOAT:
+        return 4;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT:
+    case DXGI_FORMAT_R32G32_FLOAT:
+        return 8;
+    case DXGI_FORMAT_R32G32B32A32_FLOAT:
+        return 16;
+    default:
+        return 0;
+    }
+}
+
+auto DX11Engine::readTexturePixels(ID3D11Texture2D* tex, Vector<U8>& data,
+                                   U32& width, U32& height,
+                                   U32& bytesPerPixel) -> bool {
+    NVCHK(tex != nullptr, "readTexturePixels: invalid texture.");
+    D3D11_TEXTURE2D_DESC desc;
+    tex->GetDesc(&desc);
+    bytesPerPixel = dxgi_bytes_per_pixel(desc.Format);
+    if (bytesPerPixel == 0) {
+        logERROR("readTexturePixels: unsupported format {}", (I32)desc.Format);
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC sdesc = desc;
+    sdesc.MipLevels = 1;
+    sdesc.ArraySize = 1;
+    sdesc.SampleDesc.Count = 1;
+    sdesc.SampleDesc.Quality = 0;
+    sdesc.Usage = D3D11_USAGE_STAGING;
+    sdesc.BindFlags = 0;
+    sdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sdesc.MiscFlags = 0;
+
+    ComPtr<ID3D11Texture2D> staging;
+    CHECK_RESULT(_device->CreateTexture2D(&sdesc, nullptr, &staging),
+                 "Cannot create staging texture");
+    _context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, tex, 0,
+                                    nullptr);
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    HRESULT hr = _context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr)) {
+        logERROR("readTexturePixels: cannot map staging texture.");
+        return false;
+    }
+
+    width = desc.Width;
+    height = desc.Height;
+    U32 rowBytes = width * bytesPerPixel;
+    data.resize((size_t)rowBytes * height);
+    const auto* src = static_cast<const U8*>(mapped.pData);
+    for (U32 y = 0; y < height; ++y) {
+        memcpy(data.data() + (size_t)y * rowBytes,
+               src + (size_t)y * mapped.RowPitch, rowBytes);
+    }
+    _context->Unmap(staging.Get(), 0);
+    return true;
+}
+
+auto DX11Engine::getRenderTargetSize(ID3D11RenderTargetView* rtv, U32& width,
+                                     U32& height) -> bool {
+    if (rtv == nullptr) {
+        return false;
+    }
+    ComPtr<ID3D11Resource> resource;
+    rtv->GetResource(&resource);
+    ComPtr<ID3D11Texture2D> texture;
+    if (FAILED(resource.As(&texture))) {
+        return false;
+    }
+    D3D11_TEXTURE2D_DESC desc;
+    texture->GetDesc(&desc);
+    width = desc.Width;
+    height = desc.Height;
+    return true;
+}
+
 auto acquireKeyedMutex(ComPtr<IDXGIKeyedMutex>& keyedMutex, I32 key) -> bool {
     if (keyedMutex == nullptr) {
         logDEBUG("acquireKeyedMutex: mutex is null.");

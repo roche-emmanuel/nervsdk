@@ -316,6 +316,71 @@ class DX11Engine {
 
     void unbindResources();
 
+    // ------------------------------------------------------------------
+    // Helpers added for the vector graphics renderer (DX11VGRenderer)
+    // ------------------------------------------------------------------
+
+    /** Create a standalone D3D11 device (hardware by default, or WARP for
+     * deterministic software rendering in unit tests). */
+    static auto createDevice(D3D_DRIVER_TYPE driverType =
+                                 D3D_DRIVER_TYPE_HARDWARE,
+                             UINT flags = 0) -> ComPtr<ID3D11Device>;
+
+    /** Create a dynamic buffer (CPU write, GPU read) */
+    auto createDynamicBuffer(U32 size, U32 bindFlags) -> ComPtr<ID3D11Buffer>;
+
+    /** Upload data into a dynamic buffer (map with WRITE_DISCARD) */
+    void updateDynamicBuffer(ID3D11Buffer* buffer, const void* data,
+                             U32 size);
+
+    /** Update a constant buffer created with createConstantBuffer() */
+    void updateConstantBuffer(ID3D11Buffer* buffer, const void* data);
+
+    /** Create a 2D texture, optionally with initial data. */
+    auto createTexture2DWithData(U32 width, U32 height, DXGI_FORMAT format,
+                                 const void* data, U32 rowPitch,
+                                 U32 bindFlags = D3D11_BIND_SHADER_RESOURCE)
+        -> ComPtr<ID3D11Texture2D>;
+
+    /** Update a region of a texture (UpdateSubresource). 'data' points to
+     * the first byte of the region. */
+    void updateTexture2D(ID3D11Texture2D* tex, const void* data, U32 rowPitch,
+                         U32 x, U32 y, U32 width, U32 height);
+
+    /** Blend state with explicit factors (same for color and alpha). */
+    auto createBlendState(D3D11_BLEND src, D3D11_BLEND dst,
+                          D3D11_BLEND srcAlpha, D3D11_BLEND dstAlpha,
+                          bool enabled = true) -> ComPtr<ID3D11BlendState>;
+
+    /** Blend state for premultiplied alpha "source over" composition. */
+    auto createPremultipliedBlendState() -> ComPtr<ID3D11BlendState> {
+        return createBlendState(D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA,
+                                D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA);
+    }
+
+    /** Additive blend state (accumulation). */
+    auto createAdditiveBlendState() -> ComPtr<ID3D11BlendState> {
+        return createBlendState(D3D11_BLEND_ONE, D3D11_BLEND_ONE,
+                                D3D11_BLEND_ONE, D3D11_BLEND_ONE);
+    }
+
+    /** Sampler state with a given filter and address mode (the border color
+     * is transparent black). */
+    auto createSamplerState(D3D11_FILTER filter,
+                            D3D11_TEXTURE_ADDRESS_MODE address)
+        -> ComPtr<ID3D11SamplerState>;
+
+    /** Read back the content of a 2D texture (any 8/16/32 bits per channel
+     * format). The rows are tightly packed in 'data'. Returns false on
+     * error. */
+    auto readTexturePixels(ID3D11Texture2D* tex, Vector<U8>& data,
+                           U32& width, U32& height, U32& bytesPerPixel)
+        -> bool;
+
+    /** Retrieve the size of the texture behind a render target view. */
+    static auto getRenderTargetSize(ID3D11RenderTargetView* rtv, U32& width,
+                                    U32& height) -> bool;
+
   private:
     ID3D11Device* _device{nullptr};
     ID3D11DeviceContext* _context{nullptr};
