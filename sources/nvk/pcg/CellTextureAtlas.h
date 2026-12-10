@@ -135,6 +135,15 @@ class CellTextureAtlasLayout {
     auto pick_style(const String& type, String& subtype, U64 elemId) const
         -> const String&;
 
+    // Non-throwing queries (pick_style / pick_texture_desc throw, and log a
+    // fatal error, when nothing matches): is there a style for type/subtype
+    // (no "default" fallback here), an entry for type/subtype/style/category?
+    [[nodiscard]] auto has_styles(const String& type,
+                                  const String& subtype) const -> bool;
+    [[nodiscard]] auto has_category(const String& type, const String& subtype,
+                                    const String& style,
+                                    const String& category) const -> bool;
+
     [[nodiscard]] auto
     pick_texture_desc(const String& type, const String& subtype,
                       const String& style, const String& category,

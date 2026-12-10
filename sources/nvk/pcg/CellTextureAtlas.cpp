@@ -425,6 +425,22 @@ auto CellTextureAtlasLayout::pick_style(const String& type, String& subtype,
     return it->second[idx];
 };
 
+auto CellTextureAtlasLayout::has_styles(const String& type,
+                                        const String& subtype) const -> bool {
+    const auto it = _stylesMap.find(type + "_" + subtype);
+    return it != _stylesMap.end() && !it->second.empty();
+}
+
+auto CellTextureAtlasLayout::has_category(const String& type,
+                                          const String& subtype,
+                                          const String& style,
+                                          const String& category) const
+    -> bool {
+    const auto it = _categoryMap.find(
+        format_msg("{}_{}_{}_{}", type, subtype, style, category));
+    return it != _categoryMap.end() && !it->second.empty();
+}
+
 void CellTextureAtlasLayout::generate_category_map() {
     _categoryMap.clear();
 
