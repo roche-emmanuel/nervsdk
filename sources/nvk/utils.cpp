@@ -4,6 +4,9 @@
 #include <yaml-cpp/yaml.h>
 
 #include <cerrno>
+#include <chrono>
+#include <system_error>
+#include <thread>
 #include <charconv>
 #include <cmath>
 #include <codecvt>
@@ -829,7 +832,29 @@ auto create_folders(const String& fullpath) -> bool {
     if (cleanPath.empty() || system_dir_exists(cleanPath.c_str())) {
         return true;
     }
-    return std::filesystem::create_directories(cleanPath.c_str());
+
+    // Safe when several threads (or processes) create the same folder at the
+    // same time: std::filesystem::create_directories() returns false when the
+    // folder already exists (another thread created it between the check above
+    // and the call), and the throwing overload can also fail on such a race on
+    // some platforms. So use the error_code overload and only trust the final
+    // state of the disk: the folder is there, whoever created it -> success.
+    // A few retries cover the transient errors Windows can report while
+    // another thread is creating a parent of the same path.
+    constexpr int kAttempts = 4;
+    std::error_code ec;
+    for (int attempt = 0; attempt < kAttempts; ++attempt) {
+        ec.clear();
+        std::filesystem::create_directories(cleanPath.c_str(), ec);
+        std::error_code statEc;
+        if (std::filesystem::is_directory(cleanPath.c_str(), statEc)) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1 << attempt));
+    }
+    logERROR("create_folders: cannot create {}: {}", cleanPath,
+             String(ec ? ec.message().c_str() : "unknown error"));
+    return false;
 }
 
 auto get_path_extension(const String& fname) -> String {
